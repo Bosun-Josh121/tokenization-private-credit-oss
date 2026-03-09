@@ -2,7 +2,7 @@ use soroban_sdk::{Address, Env, IntoVal, Symbol, Val, contract, contractimpl, to
 use token::Client as TokenClient;
 
 #[contract]
-pub struct TokenSaleContract;
+pub struct ParticipationTokenContract;
 
 #[derive(Clone)]
 pub struct Config {
@@ -39,7 +39,7 @@ fn write_config(e: &Env, escrow_contract: &Address, sale_token: &Address) {
 }
 
 #[contractimpl]
-impl TokenSaleContract {
+impl ParticipationTokenContract {
     pub fn __constructor(env: Env, escrow_contract: Address, sale_token: Address) {
         write_config(&env, &escrow_contract, &sale_token);
     }

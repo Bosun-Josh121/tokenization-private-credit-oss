@@ -1,7 +1,7 @@
 #![cfg(test)]
 extern crate std;
 
-use crate::sale::{TokenSaleContract, TokenSaleContractClient};
+use crate::sale::{ParticipationTokenContract, ParticipationTokenContractClient};
 use escrow::{Escrow, EscrowContract, EscrowContractClient, Flags, Milestone, Roles, Trustline};
 use soroban_sdk::{testutils::Address as _, token, vec, Address, Env, String};
 use token::Client as TokenClient;
@@ -34,9 +34,9 @@ fn create_token_factory<'a>(e: &Env, mint_authority: &Address) -> FactoryTokenCl
     FactoryTokenClient::new(e, &token_contract)
 }
 
-fn create_token_sale<'a>(e: &Env, escrow_addr: &Address, sale_token_addr: &Address) -> TokenSaleContractClient<'a> {
-    let contract_id = e.register(TokenSaleContract, (escrow_addr.clone(), sale_token_addr.clone()));
-    TokenSaleContractClient::new(e, &contract_id)
+fn create_participation_token<'a>(e: &Env, escrow_addr: &Address, sale_token_addr: &Address) -> ParticipationTokenContractClient<'a> {
+    let contract_id = e.register(ParticipationTokenContract, (escrow_addr.clone(), sale_token_addr.clone()));
+    ParticipationTokenContractClient::new(e, &contract_id)
 }
 
 #[test]
@@ -105,17 +105,17 @@ fn test_buy_transfers_usdc_and_mints_sale_token() {
     let temp_admin = Address::generate(&env);
     let sale_token = create_token_factory(&env, &temp_admin);
 
-    // 4) Create TokenSale passing the escrow and token-factory addresses
-    let token_sale_client = create_token_sale(&env, &escrow_client.address, &sale_token.address);
+    // 4) Create ParticipationToken passing the escrow and token-factory addresses
+    let participation_token_client = create_participation_token(&env, &escrow_client.address, &sale_token.address);
 
-    // 5) Transfer mint authority of token-factory to the TokenSale contract
-    sale_token.set_admin(&token_sale_client.address);
+    // 5) Transfer mint authority of token-factory to the ParticipationToken contract
+    sale_token.set_admin(&participation_token_client.address);
 
     // 6) Fund USDC to the payer so they can buy
     usdc_admin.mint(&payer, &amount);
 
     // 7) Execute buy
-    token_sale_client.buy(&usdc_client.address, &payer, &beneficiary, &amount);
+    participation_token_client.buy(&usdc_client.address, &payer, &beneficiary, &amount);
 
     // 8) Verify that the escrow received the USDC
     let escrow_balance = usdc_client.balance(&escrow_client.address);
