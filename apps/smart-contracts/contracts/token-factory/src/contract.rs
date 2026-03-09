@@ -34,7 +34,7 @@ impl Token {
     /// * `symbol` - Token symbol
     /// * `escrow_id` - Escrow contract ID (as String)
     /// * `decimal` - Token decimals (default: 7, max: 18)
-    /// * `mint_authority` - Address authorized to mint tokens (Token Sale contract)
+    /// * `mint_authority` - Address authorized to mint tokens (Participation Token contract)
     pub fn __constructor(
         e: Env,
         name: String,

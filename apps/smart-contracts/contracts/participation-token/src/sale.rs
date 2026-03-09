@@ -7,7 +7,7 @@ pub struct ParticipationTokenContract;
 #[derive(Clone)]
 pub struct Config {
     pub escrow_contract: Address,
-    pub sale_token: Address,
+    pub participation_token: Address,
 }
 
 fn read_config(e: &Env) -> Config {
@@ -19,29 +19,29 @@ fn read_config(e: &Env) -> Config {
         .instance()
         .get(&escrow_key)
         .unwrap();
-    let sale_token: Address = e
+    let participation_token: Address = e
         .storage()
         .instance()
         .get(&token_key)
         .unwrap();
     Config {
         escrow_contract,
-        sale_token,
+        participation_token,
     }
 }
 
-fn write_config(e: &Env, escrow_contract: &Address, sale_token: &Address) {
+fn write_config(e: &Env, escrow_contract: &Address, participation_token: &Address) {
     let escrow_key: Val = "escrow".into_val(e);
     let token_key: Val = "token".into_val(e);
 
     e.storage().instance().set(&escrow_key, escrow_contract);
-    e.storage().instance().set(&token_key, sale_token);
+    e.storage().instance().set(&token_key, participation_token);
 }
 
 #[contractimpl]
 impl ParticipationTokenContract {
-    pub fn __constructor(env: Env, escrow_contract: Address, sale_token: Address) {
-        write_config(&env, &escrow_contract, &sale_token);
+    pub fn __constructor(env: Env, escrow_contract: Address, participation_token: Address) {
+        write_config(&env, &escrow_contract, &participation_token);
     }
 
     pub fn buy(env: Env, usdc: Address, payer: Address, beneficiary: Address, amount: i128) {
@@ -55,6 +55,6 @@ impl ParticipationTokenContract {
         let mint_sym = Symbol::new(&env, "mint");
         let args_vec = vec![&env, beneficiary.into_val(&env), amount.into_val(&env)];
 
-        let _: () = env.invoke_contract(&cfg.sale_token, &mint_sym, args_vec);
+        let _: () = env.invoke_contract(&cfg.participation_token, &mint_sym, args_vec);
     }
 }
