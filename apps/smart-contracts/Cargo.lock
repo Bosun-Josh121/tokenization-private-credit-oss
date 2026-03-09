@@ -1567,6 +1567,7 @@ dependencies = [
 name = "token-sale"
 version = "0.1.0"
 dependencies = [
+ "escrow",
  "soroban-sdk",
  "soroban-token-contract",
 ]
