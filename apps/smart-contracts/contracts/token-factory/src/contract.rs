@@ -210,4 +210,17 @@ impl Token {
             .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
         read_escrow_id(&e)
     }
+
+    /// Transfer the mint authority to a new admin address.
+    /// Only the current mint_authority can call this.
+    pub fn set_admin(e: Env, new_admin: Address) {
+        let current = read_mint_authority(&e);
+        current.require_auth();
+
+        e.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+
+        write_mint_authority(&e, &new_admin);
+    }
 }

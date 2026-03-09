@@ -52,9 +52,5 @@ pub fn read_mint_authority(e: &Env) -> Address {
 
 pub fn write_mint_authority(e: &Env, mint_authority: &Address) {
     let key = DataKey::MintAuthority;
-    // Check if already set (immutable - can only be set once)
-    if e.storage().instance().has(&key) {
-        panic!("Mint authority already set - cannot modify");
-    }
     e.storage().instance().set(&key, mint_authority);
 }
