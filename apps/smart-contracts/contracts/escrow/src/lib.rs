@@ -44,3 +44,7 @@ mod tests {
 }
 
 pub use crate::contract::EscrowContract;
+pub use crate::storage::types::{Escrow, Flags, Milestone, Roles, Trustline};
+
+#[cfg(feature = "testutils")]
+pub use crate::contract::EscrowContractClient;
