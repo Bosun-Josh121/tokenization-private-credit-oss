@@ -13,3 +13,4 @@ soroban-token-contract = { path = "../token-factory", features = ["testutils"] }
 
 [lib]
 crate-type = ["cdylib", "rlib"]
+doctest = false
