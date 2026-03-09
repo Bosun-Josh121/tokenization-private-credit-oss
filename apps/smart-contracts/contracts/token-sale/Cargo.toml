@@ -8,8 +8,7 @@ soroban-sdk = { workspace = true }
 
 [dev-dependencies]
 soroban-sdk = { workspace = true, features = ["testutils"] }
-escrow = { path = "../escrow" }
-soroban-token-contract = { path = "../token-factory" }
+soroban-token-contract = { path = "../token-factory", features = ["testutils"] }
 
 [lib]
 crate-type = ["cdylib", "rlib"]
