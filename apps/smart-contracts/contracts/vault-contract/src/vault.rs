@@ -55,7 +55,7 @@ impl VaultContract {
     /// * `admin` - The address that will control vault availability
     /// * `enabled` - Initial state of whether claiming is enabled
     /// * `roi_percentage` - The ROI percentage (e.g., 5 for 5% return)
-    /// * `token` - The participation token contract address
+    /// * `token` - The token factory address
     /// * `usdc` - The USDC stablecoin contract address
     pub fn __constructor(
         env: Env,
@@ -184,7 +184,7 @@ impl VaultContract {
         }
 
         // Execute the token exchange
-        token_client.transfer(&beneficiary, &env.current_contract_address(), &token_balance);
+        token_client.burn(&beneficiary, &token_balance);
         usdc_client.transfer(&env.current_contract_address(), &beneficiary, &usdc_amount);
 
         // Update total tokens redeemed
