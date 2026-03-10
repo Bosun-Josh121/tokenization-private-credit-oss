@@ -100,7 +100,7 @@ fn test_claim_success() {
     vault.claim(&beneficiary);
 
     assert_eq!(token.balance(&beneficiary), 0);
-    assert_eq!(token.balance(&vault.address), 100);
+    assert_eq!(token.balance(&vault.address), 0); // tokens burned, not transferred
     assert_eq!(usdc_client.balance(&beneficiary), 102);
     assert_eq!(usdc_client.balance(&vault.address), 198);
 }
@@ -194,7 +194,7 @@ fn test_claim_with_6_percent_premium() {
     vault.claim(&beneficiary);
 
     assert_eq!(token.balance(&beneficiary), 0);
-    assert_eq!(token.balance(&vault.address), 100);
+    assert_eq!(token.balance(&vault.address), 0); // tokens burned, not transferred
     assert_eq!(usdc_client.balance(&beneficiary), 106);
     assert_eq!(usdc_client.balance(&vault.address), 94);
 }
