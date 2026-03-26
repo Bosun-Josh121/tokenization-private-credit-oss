@@ -3,7 +3,7 @@ extern crate std;
 
 use crate::deployer::{DeployAllParams, DeployerContract, DeployerContractClient};
 use crate::storage_types::DataKey;
-use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, String};
+use soroban_sdk::{testutils::Address as _, vec, Address, BytesN, Env, IntoVal, String, Symbol, Val};
 
 mod participation_token_wasm {
     soroban_sdk::contractimport!(
@@ -164,9 +164,37 @@ fn test_update_wasm() {
 #[test]
 fn test_get_admin() {
     let env = Env::default();
+    env.mock_all_auths();
 
     let admin = Address::generate(&env);
     let deployer = setup_deployer(&env, &admin);
 
     assert_eq!(deployer.get_admin(), admin);
+}
+
+#[test]
+#[should_panic(expected = "already initialized")]
+fn test_constructor_cannot_be_called_twice() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let admin = Address::generate(&env);
+    let deployer = setup_deployer(&env, &admin);
+
+    // Attacker attempts to overwrite admin and WASM hashes by re-invoking __constructor.
+    // The initialization guard must reject this call.
+    let attacker = Address::generate(&env);
+    let fake_hash = BytesN::from_array(&env, &[99u8; 32]);
+    let args: soroban_sdk::Vec<Val> = (
+        attacker,
+        fake_hash.clone(),
+        fake_hash.clone(),
+        fake_hash,
+    )
+        .into_val(&env);
+    env.invoke_contract::<()>(
+        &deployer.address,
+        &Symbol::new(&env, "__constructor"),
+        args,
+    );
 }

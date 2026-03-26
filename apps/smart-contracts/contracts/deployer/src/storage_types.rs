@@ -7,4 +7,5 @@ pub enum DataKey {
     ParticipationTokenWasm,
     TokenSaleWasm,
     VaultContractWasm,
+    Initialized,
 }

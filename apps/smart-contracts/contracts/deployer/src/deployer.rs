@@ -54,6 +54,12 @@ impl DeployerContract {
         token_sale_wasm: BytesN<32>,
         vault_contract_wasm: BytesN<32>,
     ) {
+        if env.storage().instance().has(&DataKey::Initialized) {
+            panic!("already initialized");
+        }
+        admin.require_auth();
+        env.storage().instance().set(&DataKey::Initialized, &true);
+
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage()
             .instance()
