@@ -1,46 +1,11 @@
-use soroban_sdk::{contract, contractimpl, contracttype, token, Address, Env};
+use soroban_sdk::{contract, contractimpl, panic_with_error, token, Address, Env};
 use token::Client as TokenClient;
 
 use crate::error::ContractError;
-use crate::events::{events, AvailabilityChangedEvent, ClaimEvent};
-use crate::storage_types::DataKey;
-
-/// A complete snapshot of the vault's current state.
-/// Useful for dashboards, analytics, and indexer integrations.
-#[derive(Clone, Debug)]
-#[contracttype]
-pub struct VaultOverview {
-    /// The admin address that controls the vault
-    pub admin: Address,
-    /// Whether claiming is currently enabled
-    pub enabled: bool,
-    /// The ROI percentage (e.g., 5 = 5% return on investment)
-    pub roi_percentage: i128,
-    /// The participation token contract address
-    pub token_address: Address,
-    /// The USDC stablecoin contract address
-    pub usdc_address: Address,
-    /// Current USDC balance available in the vault
-    pub vault_usdc_balance: i128,
-    /// Total participation tokens that have been redeemed
-    pub total_tokens_redeemed: i128,
-}
-
-/// Information about a beneficiary's claimable ROI.
-#[derive(Clone, Debug)]
-#[contracttype]
-pub struct ClaimPreview {
-    /// The beneficiary's current token balance
-    pub token_balance: i128,
-    /// The amount of USDC the beneficiary would receive
-    pub usdc_amount: i128,
-    /// The ROI portion of the USDC amount (profit)
-    pub roi_amount: i128,
-    /// Whether the vault has enough USDC to fulfill this claim
-    pub vault_has_sufficient_balance: bool,
-    /// Whether claiming is currently enabled
-    pub claim_enabled: bool,
-}
+use crate::events::{AvailabilityChangedEvent, ClaimEvent, RoiPercentageChangedEvent};
+use crate::storage_types::{DataKey, INSTANCE_BUMP_AMOUNT, INSTANCE_LIFETIME_THRESHOLD};
+use crate::types::{ClaimPreview, VaultOverview};
+use crate::helper::{calculate_usdc_amount, get_required};
 
 #[contract]
 pub struct VaultContract;
@@ -48,23 +13,43 @@ pub struct VaultContract;
 #[contractimpl]
 impl VaultContract {
     // ============ Constructor ============
-
-    /// Initializes the vault contract with the given parameters.
-    ///
     /// # Arguments
     /// * `admin` - The address that will control vault availability
     /// * `enabled` - Initial state of whether claiming is enabled
-    /// * `roi_percentage` - The ROI percentage (e.g., 5 for 5% return)
-    /// * `token` - The token factory address
-    /// * `usdc` - The USDC stablecoin contract address
+    /// * `roi_percentage` - The ROI percentage (e.g., 5 for 5% return). Must be 0..=100.
+    /// * `token` - The participation token contract address (must be trusted)
+    /// * `usdc` - The USDC stablecoin contract address (must be trusted
     pub fn __constructor(
         env: Env,
         admin: Address,
         enabled: bool,
-        roi_percentage: i128,
+        roi_percentage: u32,
         token: Address,
         usdc: Address,
     ) {
+        const ROI_MAX: u32 = 100;
+        let already_initialized: bool = env
+            .storage()
+            .instance()
+            .get(&DataKey::Initialized)
+            .unwrap_or(false);
+        if already_initialized {
+            panic_with_error!(&env, ContractError::AlreadyInitialized);
+        }
+
+        if roi_percentage > ROI_MAX {
+            panic_with_error!(&env, ContractError::InvalidRoiPercentage);
+        }
+        if token == usdc {
+            panic_with_error!(&env, ContractError::TokenAndUsdcCannotBeSame);
+        }
+        if admin == token || admin == usdc {
+            panic_with_error!(&env, ContractError::InvalidAddressConfiguration);
+        }
+
+        env.storage()
+            .instance()
+            .set(&DataKey::Initialized, &true);
         env.storage().instance().set(&DataKey::Admin, &admin);
         env.storage().instance().set(&DataKey::Enabled, &enabled);
         env.storage()
@@ -77,47 +62,70 @@ impl VaultContract {
         env.storage()
             .instance()
             .set(&DataKey::TotalTokensRedeemed, &0_i128);
+
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
     }
 
     // ============ Admin Functions ============
 
-    /// Enables or disables the vault for ROI claiming.
-    /// Only the admin can call this function.
-    ///
-    /// # Arguments
-    /// * `admin` - Must be the contract admin address
-    /// * `enabled` - The new availability state
-    ///
-    /// # Errors
-    /// * `AdminNotFound` - If admin is not set in storage
-    /// * `OnlyAdminCanChangeAvailability` - If caller is not the admin
     pub fn availability_for_exchange(
         env: Env,
-        admin: Address,
         enabled: bool,
     ) -> Result<(), ContractError> {
-        admin.require_auth();
-
-        let stored_admin: Address = env
-            .storage()
+        env.storage()
             .instance()
-            .get(&DataKey::Admin)
-            .ok_or(ContractError::AdminNotFound)?;
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
 
-        if admin != stored_admin {
-            return Err(ContractError::OnlyAdminCanChangeAvailability);
-        }
+        let stored_admin: Address = get_required(&env, &DataKey::Admin)?;
+
+        stored_admin.require_auth();
 
         env.storage().instance().set(&DataKey::Enabled, &enabled);
 
         // Emit availability changed event
-        events::emit_availability_changed(
-            &env,
-            AvailabilityChangedEvent {
-                admin: admin.clone(),
-                enabled,
-            },
-        );
+        AvailabilityChangedEvent {
+            admin: stored_admin.clone(),
+            enabled,
+        }
+        .publish(&env);
+
+        Ok(())
+    }
+
+    /// Updates the ROI percentage. Only callable by the admin.
+    ///
+    /// # Arguments
+    /// * `new_roi_percentage` - The new ROI percentage. Must be 0..=100.
+    pub fn update_roi_porcentage(
+        env: Env,
+        new_roi_percentage: u32,
+    ) -> Result<(), ContractError> {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+
+        let stored_admin: Address = get_required(&env, &DataKey::Admin)?;
+        stored_admin.require_auth();
+
+        const ROI_MAX: u32 = 100;
+        if new_roi_percentage > ROI_MAX {
+            panic_with_error!(&env, ContractError::InvalidRoiPercentage);
+        }
+
+        let old_roi_percentage: u32 = get_required(&env, &DataKey::RoiPercentage)?;
+
+        env.storage()
+            .instance()
+            .set(&DataKey::RoiPercentage, &new_roi_percentage);
+
+        RoiPercentageChangedEvent {
+            admin: stored_admin,
+            old_roi_percentage,
+            new_roi_percentage,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -126,40 +134,36 @@ impl VaultContract {
 
     /// Claims ROI for the beneficiary by exchanging their participation tokens for USDC.
     /// The beneficiary receives their tokens' value plus the ROI percentage.
-    ///
-    /// Formula: usdc_amount = token_balance * (100 + roi_percentage) / 100
-    ///
     /// # Arguments
     /// * `beneficiary` - The address claiming their ROI (must have tokens)
-    ///
-    /// # Errors
-    /// * `ExchangeIsCurrentlyDisabled` - If vault is disabled
-    /// * `BeneficiaryHasNoTokensToClaim` - If beneficiary has zero tokens
-    /// * `VaultDoesNotHaveEnoughUSDC` - If vault cannot cover the claim
     pub fn claim(env: Env, beneficiary: Address) -> Result<(), ContractError> {
         beneficiary.require_auth();
+
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
 
         let enabled: bool = env
             .storage()
             .instance()
             .get(&DataKey::Enabled)
-            .expect("Enabled flag not found");
+            .ok_or(ContractError::EnabledFlagNotFound)?;
 
         if !enabled {
             return Err(ContractError::ExchangeIsCurrentlyDisabled);
         }
 
-        let roi_percentage: i128 = env
+        let roi_percentage: u32 = env
             .storage()
             .instance()
             .get(&DataKey::RoiPercentage)
-            .expect("ROI percentage not found");
+            .ok_or(ContractError::RoiPercentageNotFound)?;
 
         let token_address: Address = env
             .storage()
             .instance()
             .get(&DataKey::TokenAddress)
-            .expect("Token address not found");
+            .ok_or(ContractError::TokenAddressNotFound)?;
 
         let token_client = TokenClient::new(&env, &token_address);
         let token_balance = token_client.balance(&beneficiary);
@@ -168,13 +172,13 @@ impl VaultContract {
             return Err(ContractError::BeneficiaryHasNoTokensToClaim);
         }
 
-        let usdc_amount = (token_balance * (100 + roi_percentage)) / 100;
+        let usdc_amount = calculate_usdc_amount(token_balance, roi_percentage)?;
 
         let usdc_address: Address = env
             .storage()
             .instance()
             .get(&DataKey::UsdcAddress)
-            .expect("USDC address not found");
+            .ok_or(ContractError::UsdcAddressNotFound)?;
 
         let usdc_client = TokenClient::new(&env, &usdc_address);
         let vault_usdc_balance = usdc_client.balance(&env.current_contract_address());
@@ -187,26 +191,27 @@ impl VaultContract {
         token_client.burn(&beneficiary, &token_balance);
         usdc_client.transfer(&env.current_contract_address(), &beneficiary, &usdc_amount);
 
-        // Update total tokens redeemed
+        // Update total tokens redeemed (checked arithmetic — #26)
         let total_redeemed: i128 = env
             .storage()
             .instance()
             .get(&DataKey::TotalTokensRedeemed)
             .unwrap_or(0);
+        let new_total = total_redeemed
+            .checked_add(token_balance)
+            .ok_or(ContractError::ArithmeticOverflow)?;
         env.storage()
             .instance()
-            .set(&DataKey::TotalTokensRedeemed, &(total_redeemed + token_balance));
+            .set(&DataKey::TotalTokensRedeemed, &new_total);
 
         // Emit claim event for indexers and explorers
-        events::emit_claim(
-            &env,
-            ClaimEvent {
-                beneficiary: beneficiary.clone(),
-                tokens_redeemed: token_balance,
-                usdc_received: usdc_amount,
-                roi_percentage,
-            },
-        );
+        ClaimEvent {
+            beneficiary: beneficiary.clone(),
+            tokens_redeemed: token_balance,
+            usdc_received: usdc_amount,
+            roi_percentage,
+        }
+        .publish(&env);
 
         Ok(())
     }
@@ -214,59 +219,79 @@ impl VaultContract {
     // ============ View/Getter Functions ============
 
     /// Returns the admin address.
-    pub fn get_admin(env: Env) -> Address {
+    pub fn get_admin(env: Env) -> Result<Address, ContractError> {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
         env.storage()
             .instance()
             .get(&DataKey::Admin)
-            .expect("Admin not found")
+            .ok_or(ContractError::AdminNotFound)
     }
 
     /// Returns whether claiming is currently enabled.
-    pub fn is_enabled(env: Env) -> bool {
+    pub fn is_enabled(env: Env) -> Result<bool, ContractError> {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
         env.storage()
             .instance()
             .get(&DataKey::Enabled)
-            .unwrap_or(false)
+            .ok_or(ContractError::EnabledFlagNotFound)
     }
 
     /// Returns the ROI percentage (e.g., 5 means 5% return).
-    pub fn get_roi_percentage(env: Env) -> i128 {
+    pub fn get_roi_percentage(env: Env) -> Result<u32, ContractError> {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
         env.storage()
             .instance()
             .get(&DataKey::RoiPercentage)
-            .expect("ROI percentage not found")
+            .ok_or(ContractError::RoiPercentageNotFound)
     }
 
     /// Returns the participation token contract address.
-    pub fn get_token_address(env: Env) -> Address {
+    pub fn get_token_address(env: Env) -> Result<Address, ContractError> {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
         env.storage()
             .instance()
             .get(&DataKey::TokenAddress)
-            .expect("Token address not found")
+            .ok_or(ContractError::TokenAddressNotFound)
     }
 
     /// Returns the USDC stablecoin contract address.
-    pub fn get_usdc_address(env: Env) -> Address {
+    pub fn get_usdc_address(env: Env) -> Result<Address, ContractError> {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
         env.storage()
             .instance()
             .get(&DataKey::UsdcAddress)
-            .expect("USDC address not found")
+            .ok_or(ContractError::UsdcAddressNotFound)
     }
 
     /// Returns the current USDC balance held by the vault.
-    pub fn get_vault_usdc_balance(env: Env) -> i128 {
+    pub fn get_vault_usdc_balance(env: Env) -> Result<i128, ContractError> {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
         let usdc_address: Address = env
             .storage()
             .instance()
             .get(&DataKey::UsdcAddress)
-            .expect("USDC address not found");
+            .ok_or(ContractError::UsdcAddressNotFound)?;
 
         let usdc_client = TokenClient::new(&env, &usdc_address);
-        usdc_client.balance(&env.current_contract_address())
+        Ok(usdc_client.balance(&env.current_contract_address()))
     }
 
-    /// Returns the total amount of participation tokens that have been redeemed.
     pub fn get_total_tokens_redeemed(env: Env) -> i128 {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
         env.storage()
             .instance()
             .get(&DataKey::TotalTokensRedeemed)
@@ -280,38 +305,40 @@ impl VaultContract {
     ///
     /// # Arguments
     /// * `beneficiary` - The address to preview the claim for
-    ///
-    /// # Returns
-    /// A `ClaimPreview` struct with all relevant claim information
-    pub fn preview_claim(env: Env, beneficiary: Address) -> ClaimPreview {
-        let roi_percentage: i128 = env
+    pub fn preview_claim(env: Env, beneficiary: Address) -> Result<ClaimPreview, ContractError> {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
+        let roi_percentage: u32 = env
             .storage()
             .instance()
             .get(&DataKey::RoiPercentage)
-            .unwrap_or(0);
+            .ok_or(ContractError::RoiPercentageNotFound)?;
 
         let token_address: Address = env
             .storage()
             .instance()
             .get(&DataKey::TokenAddress)
-            .expect("Token address not found");
+            .ok_or(ContractError::TokenAddressNotFound)?;
 
         let token_client = TokenClient::new(&env, &token_address);
         let token_balance = token_client.balance(&beneficiary);
 
-        let usdc_amount = if token_balance > 0 {
-            (token_balance * (100 + roi_percentage)) / 100
+        let (usdc_amount, roi_amount) = if token_balance > 0 {
+            let usdc = calculate_usdc_amount(token_balance, roi_percentage)?;
+            let roi = usdc
+                .checked_sub(token_balance)
+                .ok_or(ContractError::ArithmeticOverflow)?;
+            (usdc, roi)
         } else {
-            0
+            (0, 0)
         };
-
-        let roi_amount = usdc_amount - token_balance;
 
         let usdc_address: Address = env
             .storage()
             .instance()
             .get(&DataKey::UsdcAddress)
-            .expect("USDC address not found");
+            .ok_or(ContractError::UsdcAddressNotFound)?;
 
         let usdc_client = TokenClient::new(&env, &usdc_address);
         let vault_usdc_balance = usdc_client.balance(&env.current_contract_address());
@@ -320,51 +347,54 @@ impl VaultContract {
             .storage()
             .instance()
             .get(&DataKey::Enabled)
-            .unwrap_or(false);
+            .ok_or(ContractError::EnabledFlagNotFound)?;
 
-        ClaimPreview {
+        Ok(ClaimPreview {
             token_balance,
             usdc_amount,
             roi_amount,
             vault_has_sufficient_balance: vault_usdc_balance >= usdc_amount,
             claim_enabled: enabled,
-        }
+        })
     }
 
     // ============ Overview Functions ============
 
     /// Returns a complete snapshot of the vault's current state.
     /// Useful for dashboards and analytics integrations.
-    pub fn get_vault_overview(env: Env) -> VaultOverview {
+    pub fn get_vault_overview(env: Env) -> Result<VaultOverview, ContractError> {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_LIFETIME_THRESHOLD, INSTANCE_BUMP_AMOUNT);
         let admin: Address = env
             .storage()
             .instance()
             .get(&DataKey::Admin)
-            .expect("Admin not found");
+            .ok_or(ContractError::AdminNotFound)?;
 
         let enabled: bool = env
             .storage()
             .instance()
             .get(&DataKey::Enabled)
-            .unwrap_or(false);
+            .ok_or(ContractError::EnabledFlagNotFound)?;
 
-        let roi_percentage: i128 = env
+        let roi_percentage: u32 = env
             .storage()
             .instance()
             .get(&DataKey::RoiPercentage)
-            .unwrap_or(0);
+            .ok_or(ContractError::RoiPercentageNotFound)?;
 
         let token_address: Address = env
             .storage()
             .instance()
             .get(&DataKey::TokenAddress)
-            .expect("Token address not found");
+            .ok_or(ContractError::TokenAddressNotFound)?;
 
         let usdc_address: Address = env
             .storage()
             .instance()
             .get(&DataKey::UsdcAddress)
-            .expect("USDC address not found");
+            .ok_or(ContractError::UsdcAddressNotFound)?;
 
         let usdc_client = TokenClient::new(&env, &usdc_address);
         let vault_usdc_balance = usdc_client.balance(&env.current_contract_address());
@@ -375,7 +405,7 @@ impl VaultContract {
             .get(&DataKey::TotalTokensRedeemed)
             .unwrap_or(0);
 
-        VaultOverview {
+        Ok(VaultOverview {
             admin,
             enabled,
             roi_percentage,
@@ -383,6 +413,6 @@ impl VaultContract {
             usdc_address,
             vault_usdc_balance,
             total_tokens_redeemed,
-        }
+        })
     }
 }
